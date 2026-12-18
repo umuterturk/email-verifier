@@ -6,6 +6,8 @@ services:
     environment:
       - PROMETHEUS_ENABLED=true
       - REDIS_URL=redis://redis:6379
+      # Optional: passed through only when set in the host environment.
+      - API_BEARER_TOKEN
     depends_on:
       - prometheus
       - redis

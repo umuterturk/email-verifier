@@ -41,6 +41,7 @@ while [[ $# -gt 0 ]]; do
       echo "  -t, --tag TAG             Docker image tag (default: latest)"
       echo "  -r, --redis               Enable Redis connection"
       echo "  -h, --help                Show this help message"
+      echo "Set API_BEARER_TOKEN in the environment to enable optional API authentication."
       exit 0
       ;;
     *)
@@ -57,6 +58,11 @@ docker pull "${DOCKER_USERNAME}/emailvalidator:${TAG}"
 
 # Prepare environment variables
 ENV_VARS="-e PORT=${PORT}"
+
+# Pass the variable name, not the secret value, on the Docker command line.
+if [[ ${API_BEARER_TOKEN+x} == x ]]; then
+  ENV_VARS="${ENV_VARS} -e API_BEARER_TOKEN"
+fi
 
 if [ "$REDIS_ENABLED" = true ]; then
   echo "Starting Redis container..."

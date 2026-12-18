@@ -13,7 +13,6 @@ import (
 	"emailvalidator/internal/api"
 	"emailvalidator/internal/model"
 	"emailvalidator/internal/service"
-	"emailvalidator/pkg/monitoring"
 	"emailvalidator/pkg/validator"
 )
 
@@ -32,26 +31,7 @@ func getTestServer(t *testing.T) *httptest.Server {
 
 		// Create a new service with dependencies
 		emailService := service.NewEmailServiceWithDeps(emailValidator)
-		handler := api.NewHandler(emailService)
-
-		// Create final mux for all routes
-		finalMux := http.NewServeMux()
-
-		// Register API endpoints with monitoring
-		apiMux := http.NewServeMux()
-		apiMux.HandleFunc("/validate", handler.HandleValidate)
-		apiMux.HandleFunc("/validate/batch", handler.HandleBatchValidate)
-		apiMux.HandleFunc("/typo-suggestions", handler.HandleTypoSuggestions)
-		apiMux.HandleFunc("/status", handler.HandleStatus)
-
-		// Wrap API routes with monitoring
-		monitoredHandler := monitoring.MetricsMiddleware(apiMux)
-		finalMux.Handle("/api/", http.StripPrefix("/api", monitoredHandler))
-
-		// Register metrics endpoint
-		finalMux.Handle("/metrics", monitoring.MetricsMiddleware(monitoring.PrometheusHandler()))
-
-		testServer = httptest.NewServer(finalMux)
+		testServer = httptest.NewServer(api.NewRouter(api.NewHandler(emailService), api.BearerAuth{}, "../.."))
 	})
 	return testServer
 }

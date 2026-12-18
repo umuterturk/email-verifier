@@ -9,8 +9,15 @@ info:
     No check can know with certainty that a specific mailbox exists. Syntax and MX only show a well-formed address on a domain that can accept mail. There is no public directory of real mailboxes.
     VALID means the address is syntactically valid, the domain has usable MX, and it is not a known disposable address. It does not mean an inbox exists.
 
+    Self-hosted deployments may require a shared bearer token. The public API and default configuration allow anonymous requests.
+
 servers:
   - url: /api
+
+# The empty security requirement represents the default anonymous deployment.
+security:
+  - bearerAuth: []
+  - {}
 
 paths:
   /validate:
@@ -33,6 +40,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ValidationResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           description: Invalid request
           content:
@@ -64,6 +73,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ValidationResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           description: Invalid request
           content:
@@ -99,6 +110,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BatchValidationResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           description: Invalid request
           content:
@@ -128,6 +141,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BatchValidationResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           description: Invalid request
           content:
@@ -159,6 +174,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TypoSuggestionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           description: Invalid request
           content:
@@ -188,6 +205,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TypoSuggestionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           description: Invalid request
           content:
@@ -212,8 +231,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/APIStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Shared secret configured by the self-hosted deployment (not a JWT).
+  responses:
+    Unauthorized:
+      description: Authentication is enabled and the bearer token is missing or invalid.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+          example: 'Bearer realm="email-verifier"'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Unauthorized
   schemas:
     ValidationResult:
       type: object

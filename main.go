@@ -11,10 +11,15 @@ import (
 	"emailvalidator/internal/api"
 	"emailvalidator/internal/service"
 	"emailvalidator/pkg/cache"
-	"emailvalidator/pkg/monitoring"
 )
 
 func main() {
+	// Validate authentication configuration before starting the service.
+	auth, err := api.LoadBearerAuth()
+	if err != nil {
+		log.Fatalf("Invalid API authentication configuration: %v", err)
+	}
+
 	// Initialize Redis cache if REDIS_URL is provided
 	var redisCache cache.Cache
 	redisURL := os.Getenv("REDIS_URL")
@@ -50,43 +55,7 @@ func main() {
 	}
 
 	// Create and configure HTTP handler
-	handler := api.NewHandler(emailService)
-
-	// Create final mux for all routes
-	finalMux := http.NewServeMux()
-
-	// Register static file server first
-	fs := http.FileServer(http.Dir("static"))
-	finalMux.Handle("/static/", http.StripPrefix("/static/", fs))
-
-	// Serve the OpenAPI document so the site docs match the spec in the repo.
-	finalMux.HandleFunc("/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/yaml")
-		http.ServeFile(w, r, "openapi.yaml")
-	})
-
-	// Serve index.html at the root
-	finalMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" {
-			http.ServeFile(w, r, "static/index.html")
-			return
-		}
-		fs.ServeHTTP(w, r)
-	})
-
-	// Register API endpoints with monitoring
-	apiMux := http.NewServeMux()
-	apiMux.HandleFunc("/validate", handler.HandleValidate)
-	apiMux.HandleFunc("/validate/batch", handler.HandleBatchValidate)
-	apiMux.HandleFunc("/typo-suggestions", handler.HandleTypoSuggestions)
-	apiMux.HandleFunc("/status", handler.HandleStatus)
-
-	// Wrap API routes with monitoring
-	monitoredHandler := monitoring.MetricsMiddleware(apiMux)
-	finalMux.Handle("/api/", http.StripPrefix("/api", monitoredHandler))
-
-	// Register metrics endpoint
-	finalMux.Handle("/metrics", monitoring.MetricsMiddleware(monitoring.PrometheusHandler()))
+	router := api.NewRouter(api.NewHandler(emailService), auth, ".")
 
 	// Start server
 	port := os.Getenv("PORT")
@@ -97,7 +66,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           finalMux,
+		Handler:           router,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       120 * time.Second,

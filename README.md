@@ -703,3 +703,67 @@ The Docker image supports the following environment variables:
 | PORT | 8080 | The port on which the service will listen |
 | PROMETHEUS_ENABLED | false | Enable Prometheus metrics |
 | REDIS_URL | | Redis connection URL (format: redis://host:port) |
+| API_BEARER_TOKEN | unset | Optional shared bearer token for the entire API |
+| API_BEARER_TOKEN_FILE | unset | Optional path to a mounted file containing the token (alternative to API_BEARER_TOKEN) |
+
+### Optional bearer-token authentication (self-hosted)
+
+Anonymous access is the default. Set exactly one of `API_BEARER_TOKEN`
+or `API_BEARER_TOKEN_FILE` before starting your own instance to protect every
+`/api/...` route, including `/api/status`. The public API is unchanged. Use an image built from a version containing
+this feature; older images do not enforce these settings.
+
+Generate a strong random secret (e.g. `openssl rand -hex 32`) and inject it from
+your secret manager or a restricted file. Do not put the value in version control,
+URLs, Docker image instructions, or logs. Use HTTPS through a trusted reverse proxy
+for non-local traffic; the application itself listens over HTTP.
+
+For example, with a local build and a mounted secret file:
+
+```bash
+# Create a private secret outside the checkout (one-time setup).
+mkdir -p "$HOME/.config/email-verifier"
+chmod 700 "$HOME/.config/email-verifier"
+TOKEN_FILE="$HOME/.config/email-verifier/api-token"
+(umask 077; set -o noclobber; openssl rand -hex 32 > "$TOKEN_FILE")
+
+# Build from source; no registry push is required.
+docker build -t email-verifier:local .
+docker run --rm -p 127.0.0.1:8080:8080 \
+  --mount "type=bind,src=$TOKEN_FILE,dst=/run/secrets/api-token,readonly" \
+  -e API_BEARER_TOKEN_FILE=/run/secrets/api-token email-verifier:local
+```
+
+In a separate terminal, send the token in the Authorization header. For this
+local example, curl reads the header from standard input to avoid putting the
+secret in its command-line arguments:
+
+```bash
+printf 'Authorization: Bearer %s\n' "$(cat "$HOME/.config/email-verifier/api-token")" |
+  curl --header @- 'http://localhost:8080/api/validate?email=user@example.com'
+```
+
+Without a valid token the same request returns HTTP `401 Unauthorized`,
+`WWW-Authenticate: Bearer realm="email-verifier"`, and JSON
+`{"error":"Unauthorized"}`.
+
+- Both configuration variables must be **unset** to disable authentication.
+  Setting an empty or malformed token, an unreadable secret file, or both
+  variables is a startup error. Tokens are case-sensitive; use a randomly
+  generated token, not a memorable password.
+- A token file may end in a single LF or CRLF. No other whitespace is allowed.
+  A token is loaded once at startup; restart the service to rotate it.
+- Both GET and POST API requests use the same header. Tokens are never accepted
+  as query parameters or JSON fields. Update any probes that call `/api/status`
+  to supply the header as well.
+- The landing page, static files, `/openapi.yaml`, and `/metrics` remain public.
+  Restrict access to the monitoring endpoint separately at your proxy or network.
+  Rejected requests do not enter the normal API metrics or validation pipeline.
+  For local calls use the API client rather than the landing page's public demo.
+- Docker Compose and `run-docker.sh` pass through `API_BEARER_TOKEN` if it is
+  exported before starting. Environment variables can be visible to privileged
+  container operators; prefer a mounted secret file in production. For Compose
+  file-based configuration, see the [Docker Deployment Guide](docs/docker-deployment.md).
+
+This is shared-secret authentication, not OAuth, per-user accounts, or rate
+limiting. All holders of the token receive the same API access.

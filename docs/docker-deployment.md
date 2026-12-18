@@ -66,4 +66,46 @@ If you encounter issues with the Docker image:
 1. Check the GitHub Actions workflow logs for any errors
 2. Verify that your Docker Hub credentials are correct
 3. Ensure that you have sufficient permissions on Docker Hub
-4. Try pulling a specific tag instead of `latest` if you're having caching issues 
+4. Try pulling a specific tag instead of `latest` if you're having caching issues
+
+## Optional authentication for self-hosted deployments
+
+The service starts with anonymous access unless `API_BEARER_TOKEN` or
+`API_BEARER_TOKEN_FILE` is explicitly configured. See the
+[README](../README.md#optional-bearer-token-authentication-self-hosted) for
+credential generation, curl examples, and route coverage.
+
+The base Compose file passes an exported `API_BEARER_TOKEN` through to the
+service; if unset it is omitted. For a mounted token file instead, unset both
+variables on the host and use a Compose override (keep the secret itself
+outside the repository):
+
+```yaml
+services:
+  email-validator:
+    # Use an image that contains the authentication implementation.
+    build: .
+    image: email-verifier:local
+    environment:
+      API_BEARER_TOKEN_FILE: /run/secrets/api-token
+    secrets:
+      - api-token
+
+secrets:
+  api-token:
+    file: ${EMAIL_VERIFIER_TOKEN_FILE:?Set the path to your private token file}
+```
+
+Save this as `compose.auth.yml`, set `EMAIL_VERIFIER_TOKEN_FILE` to the absolute
+path of your private token file, then run:
+
+```bash
+unset API_BEARER_TOKEN API_BEARER_TOKEN_FILE
+docker compose -f docker-compose.yml -f compose.auth.yml up -d --build
+```
+
+Recreate the container after rotating the secret. For remote traffic, terminate
+HTTPS at a trusted reverse proxy, forward the Authorization header, and ensure
+request headers are not logged. Keep the backend port and metrics endpoint
+accessible only to the intended network or proxy. Authentication covers the
+email-validation API (including status), not the rest of the monitoring stack.
