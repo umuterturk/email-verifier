@@ -3,203 +3,140 @@ package acceptance
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"emailvalidator/internal/model"
+
+	"github.com/stretchr/testify/require"
 )
 
-// TestNullMXRecordAcceptance verifies that domains with null MX records
-// are properly identified and marked as invalid for email
-func TestNullMXRecordAcceptance(t *testing.T) {
-	// Setup test server
-	ts := setupAcceptanceTestServer(t)
-	defer func() {
-		if err := ts.cleanup(); err != nil {
-			t.Logf("Failed to cleanup test server: %v", err)
-		}
-	}()
+type mxAcceptanceCase struct {
+	name           string
+	email          string
+	expectedStatus model.ValidationStatus
+	domainExists   bool
+	hasMX          bool
+}
 
-	// Test cases
-	testCases := []struct {
-		name           string
-		email          string
-		expectedStatus model.ValidationStatus
-	}{
+func mxAcceptanceCases() []mxAcceptanceCase {
+	return []mxAcceptanceCase{
 		{
-			name:           "Valid email domain with MX records",
-			email:          "test@gmail.com",
+			name:           "Valid MX",
+			email:          "test@valid.example.com",
 			expectedStatus: model.ValidationStatusValid,
+			domainExists:   true,
+			hasMX:          true,
 		},
 		{
-			name:           "Domain with null MX record",
-			email:          "test@gmail.dk",
+			name:           "Null MX",
+			email:          "test@nullmx.example.com",
 			expectedStatus: model.ValidationStatusNoMXRecords,
+			domainExists:   true,
+		},
+		{
+			name:           "Existing domain with no MX",
+			email:          "test@nomx.example.com",
+			expectedStatus: model.ValidationStatusNoMXRecords,
+			domainExists:   true,
+		},
+		{
+			name:           "Valid MX without host address",
+			email:          "test@mx-only.example.com",
+			expectedStatus: model.ValidationStatusValid,
+			domainExists:   true,
+			hasMX:          true,
+		},
+		{
+			name:           "Nonexistent domain",
+			email:          "test@missing.example.com",
+			expectedStatus: model.ValidationStatusInvalidDomain,
 		},
 	}
+}
 
-	// Execute tests
-	for _, tc := range testCases {
+func assertMXResult(t *testing.T, tc mxAcceptanceCase, result model.EmailValidationResponse) {
+	t.Helper()
+	require.Equal(t, tc.email, result.Email)
+	require.Equal(t, tc.expectedStatus, result.Status, tc.email)
+	require.True(t, result.Validations.Syntax)
+	require.Equal(t, tc.domainExists, result.Validations.DomainExists, tc.email)
+	require.Equal(t, tc.hasMX, result.Validations.MXRecords, tc.email)
+	require.Equal(t, tc.hasMX, result.Validations.MailboxExists, tc.email)
+}
+
+// TestNullMXRecordAcceptance verifies DNS record interpretation over both
+// single-validation HTTP methods.
+func TestNullMXRecordAcceptance(t *testing.T) {
+	ts := setupAcceptanceTestServer(t)
+	t.Cleanup(ts.server.Close)
+
+	for _, tc := range mxAcceptanceCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			// Test POST endpoint
-			testPostValidation(t, ts.url, tc.email, tc.expectedStatus)
+			t.Run("POST", func(t *testing.T) {
+				body, err := json.Marshal(model.EmailValidationRequest{Email: tc.email})
+				require.NoError(t, err)
+				resp, err := ts.server.Client().Post(ts.url+"/api/validate", "application/json", bytes.NewReader(body))
+				require.NoError(t, err)
+				defer func() { require.NoError(t, resp.Body.Close()) }()
+				require.Equal(t, http.StatusOK, resp.StatusCode)
 
-			// Test GET endpoint
-			testGetValidation(t, ts.url, tc.email, tc.expectedStatus)
+				var result model.EmailValidationResponse
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+				assertMXResult(t, tc, result)
+			})
+			t.Run("GET", func(t *testing.T) {
+				query := url.Values{"email": {tc.email}}
+				resp, err := ts.server.Client().Get(ts.url + "/api/validate?" + query.Encode())
+				require.NoError(t, err)
+				defer func() { require.NoError(t, resp.Body.Close()) }()
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+
+				var result model.EmailValidationResponse
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+				assertMXResult(t, tc, result)
+			})
 		})
 	}
 }
 
-// TestBatchNullMXRecordAcceptance verifies batch validation with null MX domains
+// TestBatchNullMXRecordAcceptance verifies mixed DNS outcomes and original
+// result ordering over both batch HTTP methods.
 func TestBatchNullMXRecordAcceptance(t *testing.T) {
-	// Setup test server
 	ts := setupAcceptanceTestServer(t)
-	defer func() {
-		if err := ts.cleanup(); err != nil {
-			t.Logf("Failed to cleanup test server: %v", err)
-		}
-	}()
+	t.Cleanup(ts.server.Close)
 
-	// Create a batch request
-	emails := []string{
-		"test@gmail.com",   // Valid MX
-		"test@gmail.dk",    // Null MX
-		"test@example.com", // Valid MX
+	cases := mxAcceptanceCases()
+	emails := make([]string, 0, len(cases))
+	for _, tc := range cases {
+		emails = append(emails, tc.email)
 	}
 
-	// Execute batch test
-	t.Run("Batch with mixed valid and null MX domains", func(t *testing.T) {
-		testBatchValidation(t, ts.url, emails)
+	checkResponse := func(t *testing.T, resp *http.Response) {
+		t.Helper()
+		defer func() { require.NoError(t, resp.Body.Close()) }()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		var result model.BatchValidationResponse
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+		require.Len(t, result.Results, len(cases))
+		for i, tc := range cases {
+			assertMXResult(t, tc, result.Results[i])
+		}
+	}
+
+	t.Run("POST", func(t *testing.T) {
+		body, err := json.Marshal(model.BatchValidationRequest{Emails: emails})
+		require.NoError(t, err)
+		resp, err := ts.server.Client().Post(ts.url+"/api/validate/batch", "application/json", bytes.NewReader(body))
+		require.NoError(t, err)
+		checkResponse(t, resp)
 	})
-}
-
-// Helper function to test POST validation
-func testPostValidation(t *testing.T, baseURL, email string, expectedStatus model.ValidationStatus) {
-	// Create request body
-	reqBody, err := json.Marshal(model.EmailValidationRequest{Email: email})
-	if err != nil {
-		t.Fatalf("Failed to marshal request: %v", err)
-	}
-
-	// Send POST request
-	resp, err := http.Post(
-		fmt.Sprintf("%s/api/validate", baseURL),
-		"application/json",
-		bytes.NewBuffer(reqBody),
-	)
-	if err != nil {
-		t.Fatalf("Failed to send POST request: %v", err)
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			t.Logf("Failed to close response body: %v", err)
-		}
-	}()
-
-	// Check status code
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("Expected status 200, got %d", resp.StatusCode)
-	}
-
-	// Parse response
-	var result model.EmailValidationResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		t.Fatalf("Failed to decode response: %v", err)
-	}
-
-	// Verify status
-	if result.Status != expectedStatus {
-		t.Errorf("POST: Expected status %s, got %s for email %s",
-			expectedStatus, result.Status, email)
-	}
-}
-
-// Helper function to test GET validation
-func testGetValidation(t *testing.T, baseURL, email string, expectedStatus model.ValidationStatus) {
-	// Send GET request
-	resp, err := http.Get(
-		fmt.Sprintf("%s/api/validate?email=%s", baseURL, email),
-	)
-	if err != nil {
-		t.Fatalf("Failed to send GET request: %v", err)
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			t.Logf("Failed to close response body: %v", err)
-		}
-	}()
-
-	// Check status code
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("Expected status 200, got %d", resp.StatusCode)
-	}
-
-	// Parse response
-	var result model.EmailValidationResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		t.Fatalf("Failed to decode response: %v", err)
-	}
-
-	// Verify status
-	if result.Status != expectedStatus {
-		t.Errorf("GET: Expected status %s, got %s for email %s",
-			expectedStatus, result.Status, email)
-	}
-}
-
-// Helper function to test batch validation
-func testBatchValidation(t *testing.T, baseURL string, emails []string) {
-	// Create request body
-	reqBody, err := json.Marshal(model.BatchValidationRequest{Emails: emails})
-	if err != nil {
-		t.Fatalf("Failed to marshal request: %v", err)
-	}
-
-	// Send POST request
-	resp, err := http.Post(
-		fmt.Sprintf("%s/api/validate/batch", baseURL),
-		"application/json",
-		bytes.NewBuffer(reqBody),
-	)
-	if err != nil {
-		t.Fatalf("Failed to send batch request: %v", err)
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			t.Logf("Failed to close response body: %v", err)
-		}
-	}()
-
-	// Check status code
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("Expected status 200, got %d", resp.StatusCode)
-	}
-
-	// Parse response
-	var result model.BatchValidationResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		t.Fatalf("Failed to decode response: %v", err)
-	}
-
-	// Verify each result
-	if len(result.Results) != len(emails) {
-		t.Fatalf("Expected %d results, got %d", len(emails), len(result.Results))
-	}
-
-	// Check specific statuses for domains we know about
-	for _, res := range result.Results {
-		if res.Email == "test@gmail.com" {
-			if res.Status != model.ValidationStatusValid &&
-				res.Status != model.ValidationStatusProbablyValid {
-				t.Errorf("Expected gmail.com to be valid, got %s", res.Status)
-			}
-		}
-
-		if res.Email == "test@gmail.dk" {
-			if res.Status != model.ValidationStatusNoMXRecords {
-				t.Errorf("Expected gmail.dk to have no MX records, got %s", res.Status)
-			}
-		}
-	}
+	t.Run("GET", func(t *testing.T) {
+		query := url.Values{"email": emails}
+		resp, err := ts.server.Client().Get(ts.url + "/api/validate/batch?" + query.Encode())
+		require.NoError(t, err)
+		checkResponse(t, resp)
+	})
 }

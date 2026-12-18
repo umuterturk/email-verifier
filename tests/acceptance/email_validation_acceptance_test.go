@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +15,7 @@ import (
 	"emailvalidator/internal/api"
 	"emailvalidator/internal/model"
 	"emailvalidator/internal/service"
-	"emailvalidator/pkg/monitoring"
+	"emailvalidator/pkg/validator"
 )
 
 type acceptanceTestServer struct {
@@ -30,33 +29,15 @@ func (ts *acceptanceTestServer) cleanup() error {
 }
 
 func setupAcceptanceTestServer(t *testing.T) *acceptanceTestServer {
-	// Create service instances
-	emailService, err := service.NewEmailService()
+	t.Helper()
+	// Run the production API and validation pipeline using deterministic DNS
+	// records instead of relying on the availability of public DNS.
+	emailValidator, err := validator.NewEmailValidatorWithResolver(acceptanceDNSResolver{})
 	if err != nil {
-		t.Fatalf("Failed to initialize email service: %v", err)
+		t.Fatalf("Failed to initialize email validator: %v", err)
 	}
-
-	// Create and configure HTTP handler
-	handler := api.NewHandler(emailService)
-
-	// Create final mux for all routes
-	finalMux := http.NewServeMux()
-
-	// Register API endpoints with monitoring
-	apiMux := http.NewServeMux()
-	apiMux.HandleFunc("/validate", handler.HandleValidate)
-	apiMux.HandleFunc("/validate/batch", handler.HandleBatchValidate)
-	apiMux.HandleFunc("/typo-suggestions", handler.HandleTypoSuggestions)
-	apiMux.HandleFunc("/status", handler.HandleStatus)
-
-	// Wrap API routes with monitoring
-	monitoredHandler := monitoring.MetricsMiddleware(apiMux)
-	finalMux.Handle("/api/", http.StripPrefix("/api", monitoredHandler))
-
-	// Register metrics endpoint
-	finalMux.Handle("/metrics", monitoring.MetricsMiddleware(monitoring.PrometheusHandler()))
-
-	server := httptest.NewServer(finalMux)
+	emailService := service.NewEmailServiceWithDeps(emailValidator)
+	server := httptest.NewServer(api.NewRouter(api.NewHandler(emailService), api.BearerAuth{}, "../.."))
 	return &acceptanceTestServer{
 		server: server,
 		url:    server.URL,
@@ -64,11 +45,6 @@ func setupAcceptanceTestServer(t *testing.T) *acceptanceTestServer {
 }
 
 func TestAcceptanceEmailValidation(t *testing.T) {
-	// Skip in CI environment
-	if os.Getenv("CI") != "" {
-		t.Skip("Skipping acceptance tests in CI environment")
-	}
-
 	server := setupAcceptanceTestServer(t)
 	defer func() {
 		if err := server.cleanup(); err != nil {
@@ -262,11 +238,6 @@ func TestAcceptanceEmailValidation(t *testing.T) {
 }
 
 func TestAcceptanceErrorScenarios(t *testing.T) {
-	// Skip in CI environment
-	if os.Getenv("CI") != "" {
-		t.Skip("Skipping acceptance tests in CI environment")
-	}
-
 	server := setupAcceptanceTestServer(t)
 	defer func() {
 		if err := server.cleanup(); err != nil {
@@ -376,11 +347,6 @@ func TestAcceptanceErrorScenarios(t *testing.T) {
 }
 
 func TestAcceptanceConcurrentRequests(t *testing.T) {
-	// Skip in CI environment
-	if os.Getenv("CI") != "" {
-		t.Skip("Skipping acceptance tests in CI environment")
-	}
-
 	server := setupAcceptanceTestServer(t)
 	defer func() {
 		if err := server.cleanup(); err != nil {
