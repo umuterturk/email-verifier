@@ -56,7 +56,7 @@ func mxAcceptanceCases() []mxAcceptanceCase {
 	}
 }
 
-func assertMXResult(t *testing.T, tc mxAcceptanceCase, result model.EmailValidationResponse) {
+func assertMXResult(t *testing.T, tc mxAcceptanceCase, result *model.EmailValidationResponse) {
 	t.Helper()
 	require.Equal(t, tc.email, result.Email)
 	require.Equal(t, tc.expectedStatus, result.Status, tc.email)
@@ -84,7 +84,7 @@ func TestNullMXRecordAcceptance(t *testing.T) {
 
 				var result model.EmailValidationResponse
 				require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
-				assertMXResult(t, tc, result)
+				assertMXResult(t, tc, &result)
 			})
 			t.Run("GET", func(t *testing.T) {
 				query := url.Values{"email": {tc.email}}
@@ -95,7 +95,7 @@ func TestNullMXRecordAcceptance(t *testing.T) {
 
 				var result model.EmailValidationResponse
 				require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
-				assertMXResult(t, tc, result)
+				assertMXResult(t, tc, &result)
 			})
 		})
 	}
@@ -115,14 +115,13 @@ func TestBatchNullMXRecordAcceptance(t *testing.T) {
 
 	checkResponse := func(t *testing.T, resp *http.Response) {
 		t.Helper()
-		defer func() { require.NoError(t, resp.Body.Close()) }()
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 
 		var result model.BatchValidationResponse
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
 		require.Len(t, result.Results, len(cases))
 		for i, tc := range cases {
-			assertMXResult(t, tc, result.Results[i])
+			assertMXResult(t, tc, &result.Results[i])
 		}
 	}
 
@@ -131,12 +130,14 @@ func TestBatchNullMXRecordAcceptance(t *testing.T) {
 		require.NoError(t, err)
 		resp, err := ts.server.Client().Post(ts.url+"/api/validate/batch", "application/json", bytes.NewReader(body))
 		require.NoError(t, err)
+		defer func() { require.NoError(t, resp.Body.Close()) }()
 		checkResponse(t, resp)
 	})
 	t.Run("GET", func(t *testing.T) {
 		query := url.Values{"email": emails}
 		resp, err := ts.server.Client().Get(ts.url + "/api/validate/batch?" + query.Encode())
 		require.NoError(t, err)
+		defer func() { require.NoError(t, resp.Body.Close()) }()
 		checkResponse(t, resp)
 	})
 }

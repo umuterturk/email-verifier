@@ -39,7 +39,14 @@ func newAuthTestServer(t *testing.T) (*httptest.Server, *service.EmailService) {
 	return server, emailService
 }
 
-func authRequest(t *testing.T, server *httptest.Server, method, path, body string, authorization ...string) (*http.Response, []byte) {
+// authResponse contains only the metadata needed by assertions. The request
+// helper consumes and closes the underlying HTTP response body itself.
+type authResponse struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func authRequest(t *testing.T, server *httptest.Server, method, path, body string, authorization ...string) (authResponse, []byte) {
 	t.Helper()
 	req, err := http.NewRequest(method, server.URL+path, strings.NewReader(body))
 	require.NoError(t, err)
@@ -52,10 +59,10 @@ func authRequest(t *testing.T, server *httptest.Server, method, path, body strin
 	defer func() { require.NoError(t, resp.Body.Close()) }()
 	data, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	return resp, data
+	return authResponse{StatusCode: resp.StatusCode, Header: resp.Header.Clone()}, data
 }
 
-func requireUnauthorized(t *testing.T, resp *http.Response, body []byte) {
+func requireUnauthorized(t *testing.T, resp authResponse, body []byte) {
 	t.Helper()
 	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	require.Equal(t, `Bearer realm="email-verifier"`, resp.Header.Get("WWW-Authenticate"))
